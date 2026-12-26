@@ -1,0 +1,55 @@
+name: revisor-bot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: revisor-bot-prod
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout private revisor repo
+        uses: actions/checkout@v5
+        with:
+          repository: shunshuber/revisor
+          ref: main
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install deps
+        run: pip install -r requirements.txt
+      - name: "Run bot: 5h40m window, graceful SIGINT stop"
+        run: |
+          set +e
+          timeout --signal=INT --kill-after=60s 20400 python -u run.py
+          code=$?
+          echo "bot exit code: $code"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 124 ] && [ "$code" -ne 130 ]; then
+            exit "$code"
+          fi
+      - name: Persist state to private repo
+        if: always()
+        run: |
+          git config user.name "revisor-bot"
+          git config user.email "revisor-bot@users.noreply.github.com"
+          git add -f data.db .env sessions
+          if git diff --cached --quiet; then
+            echo "no state changes"
+            exit 0
+          fi
+          git commit -m "state: bot run $(date -u +%Y%m%dT%H%M%SZ)"
+          git pull --rebase origin main
+          git push origin HEAD:main
