@@ -46,6 +46,7 @@ jobs:
           git config user.name "revisor-bot"
           git config user.email "revisor-bot@users.noreply.github.com"
           git add -f data.db .env sessions
+          for f in data.db-wal data.db-shm; do [ -f "$f" ] && git add -f "$f"; done
           if git diff --cached --quiet; then
             echo "no state changes"
             exit 0

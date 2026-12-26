@@ -1,0 +1,22 @@
+name: revisor-smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  getme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: shunshuber/revisor
+          ref: main
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+      - name: Telegram getMe from runner network
+        run: |
+          set -a; . ./.env; set +a
+          curl -sS -m 20 "https://api.telegram.org/bot${BOT_TOKEN}/getMe" | python3 -c "import sys,json; d=json.load(sys.stdin); r=d.get('result') or {}; print('ok=' + str(d.get('ok')), 'username=@' + str(r.get('username')), 'id=' + str(r.get('id'))) if d.get('ok') else print('FAIL', d.get('error_code'), d.get('description'))"
