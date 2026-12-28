@@ -29,9 +29,8 @@ jobs:
           python3 - <<'PY'
           import json
           d = json.load(open('/tmp/set.json'))
-          print('ok', d.get('ok'), d.get('description'))
           r = d.get('result') or {}
-          print('name', r.get('name'), 'type', r.get('sticker_type'), 'count', len(r.get('stickers', [])))
+          print('META', d.get('ok'), r.get('name'), r.get('sticker_type'), len(r.get('stickers', [])))
           for s in r.get('stickers', []):
-              print('EMOJI', s.get('emoji'), s.get('custom_emoji_id'))
+              print('J ' + json.dumps({'e': s.get('emoji'), 'id': s.get('custom_emoji_id')}, ensure_ascii=True))
           PY
