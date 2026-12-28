@@ -1,0 +1,47 @@
+name: revisor-icons
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sheet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: shunshuber/revisor
+          ref: main
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+      - name: Dump thumbnails for person-like custom emoji
+        run: |
+          set -a; . ./.env; set +a
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          tok = os.environ["BOT_TOKEN"]
+          base = f"https://api.telegram.org/bot{tok}"
+          def get(method, params=None):
+              url = base + "/" + method
+              if params:
+                  url += "?" + urllib.parse.urlencode(params)
+              return json.load(urllib.request.urlopen(url, timeout=30))
+          import urllib.parse
+          r = get("getStickerSet", {"name": "TgAndroidIcons"})
+          stickers = r["result"]["stickers"]
+          wanted = {"👤", "🙋"}
+          for s in stickers:
+              if s.get("emoji") not in wanted:
+                  continue
+              sid = s["custom_emoji_id"]
+              thumb = s.get("thumbnail") or s.get("thumb")
+              fid = (thumb or {}).get("file_id")
+              if not fid:
+                  print("NOTHUMB", sid, s.get("emoji"), flush=True)
+                  continue
+              fp = get("getFile", {"file_id": fid})["result"]["file_path"]
+              data = urllib.request.urlopen(f"{base.replace('/bot', '/file/bot')}/{fp}", timeout=30).read()
+              print("ICON", sid, base64.b64encode(data).decode(), flush=True)
+          PY
