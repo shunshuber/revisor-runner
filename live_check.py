@@ -133,12 +133,18 @@ async def main() -> None:
 
         # 4. wrong answer -> card edited in place (new message with new prompt), no menu
         wrong = next(d for _, d in btns if not d.endswith(":" + ans))
+        before_wrong = inbox.qsize()
         await click(cap, data_substr=wrong)
-        cap2 = await next_msg(what="rotated captcha after wrong pick")
+        await asyncio.sleep(4)
+        assert inbox.qsize() == before_wrong, "wrong pick produced a new message instead of editing the card"
+        cap2 = await client.get_messages(entity, ids=cap.id)
         txt2 = plain(cap2.text)
         assert txt2.startswith("Сначала решите капчу: "), f"bad rotated captcha: {txt2!r}"
         assert cap2.id == cap.id, (cap2.id, cap.id)
-        print("E2E rotated captcha:", repr(txt2), flush=True)
+        old_token = btns[0][1].split(":")[1]
+        btns_rot = buttons(cap2)
+        assert btns_rot and btns_rot[0][1].split(":")[1] != old_token, "captcha token did not rotate on wrong pick"
+        print("E2E rotated captcha:", repr(txt2), btns_rot, flush=True)
 
         # 5. correct answer -> silent, card deleted, menu arrives
         ans2 = str(answer_of(txt2))
