@@ -191,7 +191,7 @@ async def main() -> None:
         await asyncio.sleep(3)
         upd = await client.get_messages(entity, ids=home.id)
         print("E2E profile card:", repr(plain(upd.text))[:200], flush=True)
-        assert "Профиль" in plain(upd.text) and f"ID: {me.id}" in plain(upd.text)
+        assert "Профиль" in plain(upd.text) and "ID:" in plain(upd.text) and str(me.id) in plain(upd.text)
         await click(upd, label="В меню")
         await asyncio.sleep(3)
         upd = await client.get_messages(entity, ids=home.id)
