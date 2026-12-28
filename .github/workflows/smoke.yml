@@ -19,4 +19,4 @@ jobs:
       - name: Telegram getMe from runner network
         run: |
           set -a; . ./.env; set +a
-          curl -sS -m 20 "https://api.telegram.org/bot${BOT_TOKEN}/getMe" | python3 -c "import sys,json; d=json.load(sys.stdin); r=d.get('result') or {}; print('ok=' + str(d.get('ok')), 'username=@' + str(r.get('username')), 'id=' + str(r.get('id'))) if d.get('ok') else print('FAIL', d.get('error_code'), d.get('description'))"
+          curl -sS -m 20 "https://api.telegram.org/bot${BOT_TOKEN}/getMe" | python3 -c "import sys,json; d=json.load(sys.stdin); r=d.get('result') or {}; print('ok=' + str(d.get('ok')), 'name=' + repr(r.get('first_name')), 'last=' + repr(r.get('last_name')), 'username=@' + str(r.get('username')), 'id=' + str(r.get('id'))) if d.get('ok') else print('FAIL', d.get('error_code'), d.get('description'))"

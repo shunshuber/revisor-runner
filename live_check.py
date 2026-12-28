@@ -162,28 +162,60 @@ async def main() -> None:
         home = await next_msg(what="menu after solving captcha")
         home_txt = plain(home.text)
         print("E2E home:", repr(home_txt), flush=True)
-        assert "Ревизор" in home_txt and "Сначала решите капчу" not in home_txt
+        assert "Добро пожаловать!" in home_txt and "Сначала решите капчу" not in home_txt
+        for gone in ("Жалобы", "Symbiote", "Ревизор"):
+            assert gone not in home_txt, f"stale text {gone!r} in home: {home_txt!r}"
+        menu_labels = [t for t, _ in buttons(home)]
+        print("E2E menu buttons:", buttons(home), flush=True)
+        assert menu_labels == ["Начать отправку", "Профиль", "Магазин", "Реферальная система", "Вопросы / Поддержка"], menu_labels
         ent_types = [type(e).__name__ for e in (home.entities or [])]
         print("E2E home entities:", ent_types, flush=True)
+        assert "MessageEntityCustomEmoji" in ent_types and "MessageEntityBlockquote" in ent_types, ent_types
         await asyncio.sleep(2)
         gone = await client.get_messages(entity, ids=cap.id)
         print("E2E captcha message after solve:", repr(gone)[:120], flush=True)
         assert gone is None or getattr(gone, "text", "") == "" and getattr(gone, "media", None) is None, \
             f"captcha message still there: {gone!r}"
 
-        # 6. menu works: Тарифы
-        await click(home, label="Тарифы")
+        # 6. menu works: Магазин -> Профиль -> Реферальная система -> Вопросы / Поддержка -> В меню
+        await click(home, label="Магазин")
         await asyncio.sleep(3)
         upd = await client.get_messages(entity, ids=home.id)
-        print("E2E tariffs card:", repr(plain(upd.text))[:200], flush=True)
-        assert "Тарифы" in plain(upd.text) and "150" in plain(upd.text)
-
-        # 7. back to menu (edit), then wizard start
+        print("E2E shop card:", repr(plain(upd.text))[:200], flush=True)
+        assert "Магазин" in plain(upd.text) and "150" in plain(upd.text)
         await click(upd, label="В меню")
         await asyncio.sleep(3)
         upd = await client.get_messages(entity, ids=home.id)
-        assert "Ревизор" in plain(upd.text)
-        await click(upd, label="Подать жалобу")
+        assert "Добро пожаловать!" in plain(upd.text)
+        await click(upd, label="Профиль")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        print("E2E profile card:", repr(plain(upd.text))[:200], flush=True)
+        assert "Профиль" in plain(upd.text) and f"ID: {me.id}" in plain(upd.text)
+        await click(upd, label="В меню")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        await click(upd, label="Реферальная система")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        print("E2E ref card:", repr(plain(upd.text))[:200], flush=True)
+        assert "Реферальная система" in plain(upd.text) and f"start=ref_{me.id}" in plain(upd.text)
+        ref_btns = buttons(upd)
+        assert any(t == "Поделиться" and not d for t, d in ref_btns), ref_btns
+        await click(upd, label="В меню")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        await click(upd, label="Вопросы / Поддержка")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        assert "Вопросы / Поддержка" in plain(upd.text)
+        await click(upd, label="В меню")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        assert "Добро пожаловать!" in plain(upd.text)
+
+        # 7. wizard start -> invalid link error -> cancel
+        await click(upd, label="Начать отправку")
         await asyncio.sleep(3)
         upd = await client.get_messages(entity, ids=home.id)
         print("E2E step1:", repr(plain(upd.text))[:200], flush=True)
@@ -196,17 +228,17 @@ async def main() -> None:
         await click(upd, label="Отмена")
         await asyncio.sleep(3)
         upd = await client.get_messages(entity, ids=home.id)
-        assert "Ревизор" in plain(upd.text) and "ШАГ 1 ИЗ 4" not in plain(upd.text)
+        assert "Добро пожаловать!" in plain(upd.text) and "ШАГ 1 ИЗ 4" not in plain(upd.text)
 
         # 8. second /start -> captcha again, and old menu buttons are blocked until solved
         await client.send_message(entity, "/start")
         cap3 = await next_msg(what="captcha after second /start")
         assert plain(cap3.text).startswith("Сначала решите капчу: ")
         before = inbox.qsize()
-        await click(upd, label="Тарифы")
+        await click(upd, label="Магазин")
         await asyncio.sleep(3)
         still = await client.get_messages(entity, ids=home.id)
-        assert "Тарифы" not in plain(still.text), "menu answered before captcha was solved"
+        assert "Магазин" not in plain(still.text), "menu answered before captcha was solved"
         assert inbox.empty(), "unexpected message after blocked menu click"
         # no fresh captcha duplicated (1 per start): nothing newer than the captcha card is a captcha
         msgs = await client.get_messages(entity, limit=10)
@@ -218,7 +250,7 @@ async def main() -> None:
         _, res3 = await click(cap3, data_substr=d3)
         assert (getattr(res3, "message", None) or "").strip() == "", repr(res3)
         home3 = await next_msg(what="menu after second captcha")
-        assert "Ревизор" in plain(home3.text)
+        assert "Добро пожаловать!" in plain(home3.text)
 
         # 9. admin panel still gated by IsAdmin: /admin from a non-admin does not show admin panel
         await client.send_message(entity, "/admin")
