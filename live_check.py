@@ -203,10 +203,10 @@ async def main() -> None:
         still = await client.get_messages(entity, ids=home.id)
         assert "Тарифы" not in plain(still.text), "menu answered before captcha was solved"
         assert inbox.empty(), "unexpected message after blocked menu click"
-        # no fresh captcha duplicated (1 per start)
-        msgs = await client.get_messages(entity, limit=6)
-        caps = [m for m in msgs if plain(m.text).startswith("Сначала решите капчу: ")]
-        assert len(caps) == 1, [plain(m.text) for m in msgs]
+        # no fresh captcha duplicated (1 per start): nothing newer than the captcha card is a captcha
+        msgs = await client.get_messages(entity, limit=10)
+        extra = [m for m in msgs if m.id > cap3.id and plain(m.text).startswith("Сначала решите капчу: ")]
+        assert not extra, [plain(m.text) for m in msgs]
         # solve it
         ans3 = str(answer_of(plain(cap3.text)))
         d3 = next(d for _, d in buttons(cap3) if d.endswith(":" + ans3))
@@ -222,7 +222,13 @@ async def main() -> None:
         for m in recent:
             assert "админ-панель" not in plain(m.text), "admin panel leaked to non-admin"
 
-        # 10. admin gets panel (as admin account? skip - admin id not in pool); check admin /start has no captcha via Bot API? skip.
+        # 10. hygiene: wipe the test chat (both sides) so no test cards stay in the account
+        try:
+            all_msgs = await client.get_messages(entity, limit=100)
+            if all_msgs:
+                await client.delete_messages(entity, [m.id for m in all_msgs])
+        except Exception as e:
+            print("E2E cleanup warning:", repr(e), flush=True)
         await client.disconnect()
         ok = True
         print("LIVE OK", flush=True)
