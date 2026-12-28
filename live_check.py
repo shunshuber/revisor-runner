@@ -83,8 +83,17 @@ async def main() -> None:
             print(f"E2E got: {m.id} {plain(m.text)[:60]!r}", flush=True)
             return m
 
+        def flat(m):
+            out = []
+            for row in (m.buttons or []):
+                if isinstance(row, (list, tuple)):
+                    out.extend(row)
+                else:
+                    out.append(row)
+            return out
+
         async def click(m, data_substr=None, label=None):
-            for b in (m.buttons or []):
+            for b in flat(m):
                 data = b.data.decode() if isinstance(b.data, bytes) else (b.data or "")
                 if data_substr is not None and data_substr in data:
                     res = await b.click()
@@ -94,11 +103,11 @@ async def main() -> None:
                     res = await b.click()
                     print(f"E2E click {b.text!r} -> {res!r}", flush=True)
                     return b, res
-            raise RuntimeError(f"button not found among {[(b.text, b.data) for b in (m.buttons or [])]}")
+            raise RuntimeError(f"button not found among {[(b.text, b.data) for b in flat(m)]}")
 
         def buttons(m):
             return [(b.text, b.data.decode() if isinstance(b.data, bytes) else (b.data or ""))
-                    for b in (m.buttons or [])]
+                    for b in flat(m)]
 
         def answer_of(text: str) -> int:
             mm = re.search(r"(\d+)\s*([+−-])\s*(\d+)", text)
