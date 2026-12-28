@@ -83,26 +83,22 @@ async def main() -> None:
             print(f"E2E got: {m.id} {plain(m.text)[:60]!r}", flush=True)
             return m
 
-        async def click(m, data_substr=None, index=None, label=None):
-            rows = m.reply_markup.rows
-            for r in rows:
-                for b in r.buttons:
-                    data = getattr(b, "data", None)
-                    if data_substr is not None and data and data_substr.encode() in data:
-                        if label is not None and label not in b.text:
-                            continue
-                        res = await m.click(data=data)
-                        print(f"E2E click {b.text!r} -> {res!r}", flush=True)
-                        return b, res
-                    if label is not None and b.text == label:
-                        res = await m.click(text=b.text)
-                        print(f"E2E click {b.text!r} -> {res!r}", flush=True)
-                        return b, res
-            raise RuntimeError(f"button not found in {m.reply_markup!r}")
+        async def click(m, data_substr=None, label=None):
+            for b in (m.buttons or []):
+                data = b.data.decode() if isinstance(b.data, bytes) else (b.data or "")
+                if data_substr is not None and data_substr in data:
+                    res = await b.click()
+                    print(f"E2E click {b.text!r} -> {res!r}", flush=True)
+                    return b, res
+                if label is not None and b.text == label:
+                    res = await b.click()
+                    print(f"E2E click {b.text!r} -> {res!r}", flush=True)
+                    return b, res
+            raise RuntimeError(f"button not found among {[(b.text, b.data) for b in (m.buttons or [])]}")
 
         def buttons(m):
-            return [(b.text, getattr(b, "data", b"").decode() if isinstance(getattr(b, "data", None), bytes) else None)
-                    for r in m.reply_markup.rows for b in r.buttons]
+            return [(b.text, b.data.decode() if isinstance(b.data, bytes) else (b.data or ""))
+                    for b in (m.buttons or [])]
 
         def answer_of(text: str) -> int:
             mm = re.search(r"(\d+)\s*([+−-])\s*(\d+)", text)
@@ -128,7 +124,7 @@ async def main() -> None:
 
         # 4. wrong answer -> card edited in place (new message with new prompt), no menu
         wrong = next(d for _, d in btns if not d.endswith(":" + ans))
-        await cap.click(data=wrong.encode())
+        await click(cap, data_substr=wrong)
         cap2 = await next_msg(what="rotated captcha after wrong pick")
         txt2 = plain(cap2.text)
         assert txt2.startswith("Сначала решите капчу: "), f"bad rotated captcha: {txt2!r}"
@@ -139,10 +135,10 @@ async def main() -> None:
         ans2 = str(answer_of(txt2))
         btns2 = buttons(cap2)
         good = next(d for _, d in btns2 if d.endswith(":" + ans2))
-        res = await cap2.click(data=good.encode())
-        print("E2E correct click answer:", repr(res), flush=True)
-        norm = (res or "").strip() if isinstance(res, str) else ""
-        assert norm == "", f"bot answered the correct pick with text: {res!r}"
+        _, res = await click(cap2, data_substr=good)
+        answer_text = getattr(res, "message", res)
+        print("E2E correct click answer:", repr(answer_text), flush=True)
+        assert (answer_text or "").strip() == "", f"bot answered the correct pick with text: {res!r}"
         home = await next_msg(what="menu after solving captcha")
         home_txt = plain(home.text)
         print("E2E home:", repr(home_txt), flush=True)
@@ -187,7 +183,7 @@ async def main() -> None:
         cap3 = await next_msg(what="captcha after second /start")
         assert plain(cap3.text).startswith("Сначала решите капчу: ")
         before = inbox.qsize()
-        await upd.click(text="Тарифы")
+        await click(upd, label="Тарифы")
         await asyncio.sleep(3)
         still = await client.get_messages(entity, ids=home.id)
         assert "Тарифы" not in plain(still.text), "menu answered before captcha was solved"
@@ -199,8 +195,8 @@ async def main() -> None:
         # solve it
         ans3 = str(answer_of(plain(cap3.text)))
         d3 = next(d for _, d in buttons(cap3) if d.endswith(":" + ans3))
-        res3 = await cap3.click(data=d3.encode())
-        assert (res3 or "").strip() == "" if isinstance(res3, str) else True
+        _, res3 = await click(cap3, data_substr=d3)
+        assert (getattr(res3, "message", None) or "").strip() == "", repr(res3)
         home3 = await next_msg(what="menu after second captcha")
         assert "Ревизор" in plain(home3.text)
 
