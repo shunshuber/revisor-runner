@@ -2,6 +2,11 @@ name: revisor-e2e
 
 on:
   workflow_dispatch:
+    inputs:
+      attach_only:
+        description: "Do not launch run.py; test the already running production bot"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,4 +32,6 @@ jobs:
         run: pip install -r revisor/requirements.txt
       - name: Live bot check through Telegram (captcha -> menu -> wizard)
         working-directory: revisor
+        env:
+          ATTACH_ONLY: ${{ inputs.attach_only && '1' || '' }}
         run: python ../live_check.py

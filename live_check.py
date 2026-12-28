@@ -37,14 +37,19 @@ async def main() -> None:
     api_hash = env["TG_API_HASH"]
     admin_id = int(env["ADMIN_IDS"].split(",")[0])
 
+    attach = os.environ.get("ATTACH_ONLY", "") == "1"
     log_path = Path(tempfile.gettempdir()) / "revisor_bot.log"
     log = open(log_path, "w", encoding="utf-8")
-    bot = subprocess.Popen([sys.executable, "-u", "run.py"], stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT))
+    bot = None
+    if attach:
+        print("E2E attach mode: using the already running production bot", flush=True)
+    else:
+        bot = subprocess.Popen([sys.executable, "-u", "run.py"], stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT))
     ok = False
     try:
         # 1. wait for the bot process to come up
-        await asyncio.sleep(8)
-        if bot.poll() is not None:
+        await asyncio.sleep(3 if attach else 8)
+        if bot is not None and bot.poll() is not None:
             raise RuntimeError("bot exited early:\n" + log_path.read_text(encoding="utf-8", errors="ignore")[-2000:])
 
         # 2. connect as the user via a copy of a pool session (do not touch the repo copy)
@@ -233,17 +238,19 @@ async def main() -> None:
         ok = True
         print("LIVE OK", flush=True)
     finally:
-        try:
-            bot.terminate()
+        if bot is not None:
             try:
-                bot.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                bot.kill()
-        except Exception:
-            pass
+                bot.terminate()
+                try:
+                    bot.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    bot.kill()
+            except Exception:
+                pass
         log.close()
-        tail = log_path.read_text(encoding="utf-8", errors="ignore")[-1800:]
-        print("---- bot log tail ----\n" + tail, flush=True)
+        if bot is not None:
+            tail = log_path.read_text(encoding="utf-8", errors="ignore")[-1800:]
+            print("---- bot log tail ----\n" + tail, flush=True)
     if not ok:
         sys.exit(1)
 
