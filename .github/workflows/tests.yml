@@ -1,0 +1,39 @@
+name: revisor-tests
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout runner tooling
+        uses: actions/checkout@v5
+      - name: Checkout private revisor repo
+        uses: actions/checkout@v5
+        with:
+          repository: shunshuber/revisor
+          ref: main
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          path: revisor
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install deps
+        run: pip install -r revisor/requirements.txt
+      - name: Offline tests
+        working-directory: revisor
+        run: |
+          python tests/test_core.py 2>&1 | tail -n 12
+          test ${PIPESTATUS[0]} -eq 0
+          python tests/test_ui_flow.py 2>&1 | tail -n 12
+          test ${PIPESTATUS[0]} -eq 0
+          python tests/test_admin_flow.py 2>&1 | tail -n 12
+          test ${PIPESTATUS[0]} -eq 0

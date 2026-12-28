@@ -1,0 +1,235 @@
+# live_check.py — runs the real bot (run.py) and drives it through Telegram as a real user session
+# checks: /start captcha (exact wording), wrong pick rotates, correct pick is silent + deletes card + opens menu,
+# new /start re-gates, menu buttons work, order wizard step 1 validates and cancels.
+import asyncio
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from telethon import TelegramClient, events
+
+ROOT = Path.cwd()  # private revisor checkout (run the script with cwd = revisor dir)
+
+
+def load_env() -> dict:
+    env = {}
+    for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+
+def plain(text: str | None) -> str:
+    return text or ""
+
+
+async def main() -> None:
+    env = load_env()
+    token = env["BOT_TOKEN"]
+    api_id = int(env["TG_API_ID"])
+    api_hash = env["TG_API_HASH"]
+    admin_id = int(env["ADMIN_IDS"].split(",")[0])
+
+    log_path = Path(tempfile.gettempdir()) / "revisor_bot.log"
+    log = open(log_path, "w", encoding="utf-8")
+    bot = subprocess.Popen([sys.executable, "-u", "run.py"], stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT))
+    ok = False
+    try:
+        # 1. wait for the bot process to come up
+        await asyncio.sleep(8)
+        if bot.poll() is not None:
+            raise RuntimeError("bot exited early:\n" + log_path.read_text(encoding="utf-8", errors="ignore")[-2000:])
+
+        # 2. connect as the user via a copy of a pool session (do not touch the repo copy)
+        src = ROOT / "sessions" / "5020068883.session"
+        tmp_session = Path(tempfile.mkdtemp(prefix="e2e_sess_")) / "user"
+        shutil.copy(src, tmp_session.with_suffix(".session"))
+        client = TelegramClient(str(tmp_session), api_id, api_hash, connection_retries=3, timeout=20)
+        await client.connect()
+        if not await client.is_user_authorized():
+            raise RuntimeError("user session not authorized")
+        me = await client.get_me()
+        print("E2E user:", me.id, me.username, flush=True)
+
+        # bot username via Bot API getMe
+        import json
+        import urllib.request
+        gm = json.load(urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getMe", timeout=20))
+        bot_username = gm["result"]["username"]
+        bot_id = gm["result"]["id"]
+        entity = await client.get_entity(bot_username)
+        print("E2E bot:", bot_username, bot_id, flush=True)
+
+        inbox: asyncio.Queue = asyncio.Queue()
+
+        async def on_msg(event):
+            await inbox.put(event.message)
+
+        client.add_event_handler(on_msg, events.NewMessage(incoming=True, from_users=entity))
+
+        async def next_msg(timeout=25, what=""):
+            try:
+                m = await asyncio.wait_for(inbox.get(), timeout=timeout)
+            except asyncio.TimeoutError:
+                raise RuntimeError(f"no bot message within {timeout}s ({what}); log tail:\n"
+                                   + log_path.read_text(encoding="utf-8", errors="ignore")[-1500:])
+            print(f"E2E got: {m.id} {plain(m.text)[:60]!r}", flush=True)
+            return m
+
+        async def click(m, data_substr=None, index=None, label=None):
+            rows = m.reply_markup.rows
+            for r in rows:
+                for b in r.buttons:
+                    data = getattr(b, "data", None)
+                    if data_substr is not None and data and data_substr.encode() in data:
+                        if label is not None and label not in b.text:
+                            continue
+                        res = await m.click(data=data)
+                        print(f"E2E click {b.text!r} -> {res!r}", flush=True)
+                        return b, res
+                    if label is not None and b.text == label:
+                        res = await m.click(text=b.text)
+                        print(f"E2E click {b.text!r} -> {res!r}", flush=True)
+                        return b, res
+            raise RuntimeError(f"button not found in {m.reply_markup!r}")
+
+        def buttons(m):
+            return [(b.text, getattr(b, "data", b"").decode() if isinstance(getattr(b, "data", None), bytes) else None)
+                    for r in m.reply_markup.rows for b in r.buttons]
+
+        def answer_of(text: str) -> int:
+            mm = re.search(r"(\d+)\s*([+−-])\s*(\d+)", text)
+            if not mm:
+                raise RuntimeError("no math prompt in " + repr(text))
+            a, op, b = int(mm.group(1)), mm.group(2), int(mm.group(3))
+            return a + b if op == "+" else a - b
+
+        # 3. first /start -> captcha only
+        await client.send_message(entity, "/start")
+        cap = await next_msg(what="captcha after /start")
+        txt = plain(cap.text)
+        assert txt.startswith("Сначала решите капчу: "), f"bad captcha text: {txt!r}"
+        ent_types = [type(e).__name__ for e in (cap.entities or [])]
+        print("E2E captcha entities:", ent_types, flush=True)
+        btns = buttons(cap)
+        print("E2E captcha buttons:", btns, flush=True)
+        ans = str(answer_of(txt))
+        assert any(d and d.endswith(":" + ans) for _, d in btns), (ans, btns)
+        # no menu/captcha other message arrived
+        await asyncio.sleep(2)
+        assert inbox.empty(), "extra message arrived before solving captcha"
+
+        # 4. wrong answer -> card edited in place (new message with new prompt), no menu
+        wrong = next(d for _, d in btns if not d.endswith(":" + ans))
+        await cap.click(data=wrong.encode())
+        cap2 = await next_msg(what="rotated captcha after wrong pick")
+        txt2 = plain(cap2.text)
+        assert txt2.startswith("Сначала решите капчу: "), f"bad rotated captcha: {txt2!r}"
+        assert cap2.id == cap.id, (cap2.id, cap.id)
+        print("E2E rotated captcha:", repr(txt2), flush=True)
+
+        # 5. correct answer -> silent, card deleted, menu arrives
+        ans2 = str(answer_of(txt2))
+        btns2 = buttons(cap2)
+        good = next(d for _, d in btns2 if d.endswith(":" + ans2))
+        res = await cap2.click(data=good.encode())
+        print("E2E correct click answer:", repr(res), flush=True)
+        norm = (res or "").strip() if isinstance(res, str) else ""
+        assert norm == "", f"bot answered the correct pick with text: {res!r}"
+        home = await next_msg(what="menu after solving captcha")
+        home_txt = plain(home.text)
+        print("E2E home:", repr(home_txt), flush=True)
+        assert "Ревизор" in home_txt and "Сначала решите капчу" not in home_txt
+        ent_types = [type(e).__name__ for e in (home.entities or [])]
+        print("E2E home entities:", ent_types, flush=True)
+        await asyncio.sleep(2)
+        gone = await client.get_messages(entity, ids=cap.id)
+        print("E2E captcha message after solve:", repr(gone)[:120], flush=True)
+        assert gone is None or getattr(gone, "text", "") == "" and getattr(gone, "media", None) is None, \
+            f"captcha message still there: {gone!r}"
+
+        # 6. menu works: Тарифы
+        await click(home, label="Тарифы")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        print("E2E tariffs card:", repr(plain(upd.text))[:200], flush=True)
+        assert "Тарифы" in plain(upd.text) and "150" in plain(upd.text)
+
+        # 7. back to menu (edit), then wizard start
+        await click(upd, label="В меню")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        assert "Ревизор" in plain(upd.text)
+        await click(upd, label="Подать жалобу")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        print("E2E step1:", repr(plain(upd.text))[:200], flush=True)
+        assert "ШАГ 1 ИЗ 4" in plain(upd.text)
+        await client.send_message(entity, "https://example.com/nope")
+        await asyncio.sleep(4)
+        upd = await client.get_messages(entity, ids=home.id)
+        print("E2E step1 error:", repr(plain(upd.text))[:200], flush=True)
+        assert "Не распознал ссылку" in plain(upd.text)
+        await click(upd, label="Отмена")
+        await asyncio.sleep(3)
+        upd = await client.get_messages(entity, ids=home.id)
+        assert "Ревизор" in plain(upd.text) and "ШАГ 1 ИЗ 4" not in plain(upd.text)
+
+        # 8. second /start -> captcha again, and old menu buttons are blocked until solved
+        await client.send_message(entity, "/start")
+        cap3 = await next_msg(what="captcha after second /start")
+        assert plain(cap3.text).startswith("Сначала решите капчу: ")
+        before = inbox.qsize()
+        await upd.click(text="Тарифы")
+        await asyncio.sleep(3)
+        still = await client.get_messages(entity, ids=home.id)
+        assert "Тарифы" not in plain(still.text), "menu answered before captcha was solved"
+        assert inbox.empty(), "unexpected message after blocked menu click"
+        # no fresh captcha duplicated (1 per start)
+        msgs = await client.get_messages(entity, limit=6)
+        caps = [m for m in msgs if plain(m.text).startswith("Сначала решите капчу: ")]
+        assert len(caps) == 1, [plain(m.text) for m in msgs]
+        # solve it
+        ans3 = str(answer_of(plain(cap3.text)))
+        d3 = next(d for _, d in buttons(cap3) if d.endswith(":" + ans3))
+        res3 = await cap3.click(data=d3.encode())
+        assert (res3 or "").strip() == "" if isinstance(res3, str) else True
+        home3 = await next_msg(what="menu after second captcha")
+        assert "Ревизор" in plain(home3.text)
+
+        # 9. admin panel still gated by IsAdmin: /admin from a non-admin does not show admin panel
+        await client.send_message(entity, "/admin")
+        await asyncio.sleep(3)
+        recent = await client.get_messages(entity, limit=3)
+        for m in recent:
+            assert "админ-панель" not in plain(m.text), "admin panel leaked to non-admin"
+
+        # 10. admin gets panel (as admin account? skip - admin id not in pool); check admin /start has no captcha via Bot API? skip.
+        await client.disconnect()
+        ok = True
+        print("LIVE OK", flush=True)
+    finally:
+        try:
+            bot.terminate()
+            try:
+                bot.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                bot.kill()
+        except Exception:
+            pass
+        log.close()
+        tail = log_path.read_text(encoding="utf-8", errors="ignore")[-1800:]
+        print("---- bot log tail ----\n" + tail, flush=True)
+    if not ok:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

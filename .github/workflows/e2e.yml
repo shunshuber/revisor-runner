@@ -1,0 +1,30 @@
+name: revisor-e2e
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout runner tooling
+        uses: actions/checkout@v5
+      - name: Checkout private revisor repo
+        uses: actions/checkout@v5
+        with:
+          repository: shunshuber/revisor
+          ref: main
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          path: revisor
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install deps
+        run: pip install -r revisor/requirements.txt
+      - name: Live bot check through Telegram (captcha -> menu -> wizard)
+        working-directory: revisor
+        run: python ../live_check.py
